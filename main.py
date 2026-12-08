@@ -12,10 +12,10 @@ from PyQt5.QtWidgets import (
     QApplication, QLabel, QMainWindow, QMessageBox, QPushButton, QVBoxLayout,
     QWidget,
 )
-from pymobiledevice3.irecv import IRecv
 
 APPLE_VENDOR_ID = 0x05AC
 DFU_PRODUCT_ID = 0x1227
+RECOVERY_PRODUCT_ID = 0x1281
 DFU_DNLOAD = 1
 DFU_ABORT = 4
 CUSTOM_BOOT = 8
@@ -37,12 +37,12 @@ DEVICES = {
     ("0x8020", 0x1E): ("iPad Air 3", "j217"),
     ("0x8020", 0x24): ("iPad (8th gen)", "ipad11b"),
     ("0x8020", 0x26): ("iPad (8th gen)", "ipad11b"),
-    
+
     # A13 (0x8030)
     ("0x8030", 0x02): ("iPhone 11 Pro Max", "d431"),
     ("0x8030", 0x04): ("iPhone 11", "n104"),
     ("0x8030", 0x06): ("iPhone 11 Pro", "d421"),
-    ("0x8030", 0x10): ("iPhone SE (2nd gen)", "d79")
+    ("0x8030", 0x10): ("iPhone SE (2nd gen)", "d79"),
 }
 
 IBEC_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "boot"
@@ -97,6 +97,44 @@ def _dfu_serial(dispose=False):
     return dev, serial
 
 
+class RecoveryClient:
+    def __init__(self, ecid=None, timeout=60):
+        self.dev = self._wait_for_device(ecid, timeout)
+        try:
+            self.dev.set_configuration()
+        except usb.core.USBError:
+            pass
+
+    @staticmethod
+    def _wait_for_device(ecid, timeout):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            devices = usb.core.find(
+                find_all=True,
+                idVendor=APPLE_VENDOR_ID,
+                idProduct=RECOVERY_PRODUCT_ID,
+            )
+            for dev in devices:
+                if ecid is None:
+                    return dev
+                try:
+                    serial = dev.serial_number or ""
+                    dev_ecid_hex = _serial_field(serial, "ECID")
+                    if dev_ecid_hex and int(dev_ecid_hex, 16) == ecid:
+                        return dev
+                except Exception:
+                    pass
+                usb.util.dispose_resources(dev)
+            time.sleep(0.25)
+        raise TimeoutError("Timed out waiting for device in recovery mode")
+
+    def send_command(self, cmd):
+        self.dev.ctrl_transfer(0x40, 0, 0, 0, cmd.encode("utf-8") + b"\x00", 30000)
+
+    def close(self):
+        usb.util.dispose_resources(self.dev)
+
+
 class Detector(QObject):
     detected = pyqtSignal(object)
 
@@ -114,7 +152,8 @@ class Detector(QObject):
                     info = None if dev is None else (
                         _serial_field(serial, "CPID"),
                         _serial_field(serial, "BDID"),
-                        "PWND:[" in serial)
+                        "PWND:[" in serial,
+                    )
                 except Exception:
                     info = None
                 try:
@@ -135,8 +174,11 @@ class Obliter8Worker(QObject):
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
+        irecv = None
         try:
             dev, serial = _dfu_serial()
+            if dev is None:
+                raise RuntimeError("Device disconnected")
             cpid = _serial_field(serial, "CPID")
             entry = identify(f"0x{cpid.lower()}", _serial_field(serial, "BDID"))
             ecid_hex = _serial_field(serial, "ECID")
@@ -149,7 +191,7 @@ class Obliter8Worker(QObject):
             dfu_boot(dev)
 
             self.step.emit("Waiting for recovery mode...")
-            irecv = IRecv(ecid=ecid, is_recovery=True, timeout=60)
+            irecv = RecoveryClient(ecid=ecid, timeout=60)
 
             self.step.emit("Sending obliteration commands...")
             for cmd in ("setenv oblit-inprogress 5",
@@ -163,6 +205,9 @@ class Obliter8Worker(QObject):
             self.finished_ok.emit()
         except Exception as e:
             self.failed.emit(str(e))
+        finally:
+            if irecv is not None:
+                irecv.close()
 
 
 class MainWindow(QMainWindow):

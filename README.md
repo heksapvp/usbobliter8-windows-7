@@ -19,6 +19,6 @@ Erasing tool for A12/A13 iOS devices. Uploads a patched iBEC, and triggers iOS' 
 # Build in your own.
 - windows
   - install `python 3.8.xx` run `pip install pyusb PyQt5 pyinstaller`
-  - download [libusb1.0.dll](https://github.com/libusb/libusb/releases) and extract the matching bitness to your python install to the source.
+  - download [libusb1.0.dll](https://github.com/libusb/libusb/releases) and extract the matching bitness of your python install to the source.
   - run `pyinstaller --onefile --windowed --name usbobliter8 --add-data "boot;boot" --add-binary "libusb-1.0.dll;." main.py`
 
